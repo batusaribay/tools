@@ -1,6 +1,6 @@
 # tools
 
-Shared Rust crates for terminal readers.
+Shared Rust crates for CLIs
 
 ## Crates
 
