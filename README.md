@@ -30,7 +30,8 @@ Cargo finds each package by name inside the workspace.
 `speak` needs Piper 1.9 or newer, an English voice, and a player (`pw-play` or
 `aplay`). It runs in the foreground, so Ctrl-C stops the voice.
 
-Download the default voice to the shared data directory:
+Install Piper with `pipx install piper-tts` or `uv tool install piper-tts`, then
+download the default voice to the shared data directory:
 
 ```bash
 mkdir -p ~/.local/share/speak/voices
