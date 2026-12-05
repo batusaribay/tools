@@ -20,7 +20,7 @@ speak = { git = "https://github.com/batusaribay/tools" }
 
 ```rust
 output::write(&text, output::Mode::Pager)?;
-speak::say(&text, None)?;
+speak::say(&text)?;
 ```
 
 Cargo finds each package by name inside the workspace.
@@ -39,8 +39,14 @@ curl -LO https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/jenny
 curl -LO https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/jenny_dioco/medium/en_GB-jenny_dioco-medium.onnx.json
 ```
 
-Pass another model path to `say` to use a different voice. Missing Piper, a
-missing voice, and a missing player each return an error with the missing piece.
+To use another model, set its path in `~/.config/speak/config.toml`:
+
+```toml
+voice = "~/.local/share/speak/voices/en_GB-alba-medium.onnx"
+```
+
+Missing Piper, a missing voice, and a missing player each return an error with
+the missing piece.
 
 ## License
 

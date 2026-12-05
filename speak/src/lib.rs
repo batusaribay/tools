@@ -8,12 +8,17 @@
 //! On Unix the two children get their own process group, so the terminal does
 //! not push SIGINT into Piper's Python interpreter. A handler stops the group
 //! and exits 130 instead, which keeps Ctrl-C free of tracebacks.
+//!
+//! The voice comes from `~/.config/speak/config.toml` when it sets `voice`,
+//! and from the shared data directory otherwise.
 
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+
+use serde::Deserialize;
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -23,8 +28,14 @@ const DEFAULT_VOICE: &str = "en_GB-jenny_dioco-medium.onnx";
 const DEFAULT_SAMPLE_RATE: u32 = 22_050;
 const MISSING: &str = "piper is not installed; install piper-tts to use --speak";
 
-pub fn say(text: &str, voice: Option<&Path>) -> Result<(), String> {
-    let voice = voice.map(Path::to_path_buf).unwrap_or_else(default_voice);
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Config {
+    voice: Option<PathBuf>,
+}
+
+pub fn say(text: &str) -> Result<(), String> {
+    let voice = voice()?;
     if !voice.is_file() {
         return Err(format!(
             "voice not found at {}; download {DEFAULT_VOICE} and its .json file there",
@@ -148,6 +159,59 @@ fn on_path(name: &str) -> bool {
     })
 }
 
+fn voice() -> Result<PathBuf, String> {
+    if let Some(path) = configured_voice()? {
+        return Ok(expand_tilde(path));
+    }
+    Ok(default_voice())
+}
+
+fn configured_voice() -> Result<Option<PathBuf>, String> {
+    let path = config_path();
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+    };
+    let config: Config = toml::from_str(&text)
+        .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
+    match config.voice {
+        Some(voice) if voice.as_os_str().is_empty() => {
+            Err(format!("voice in {} must not be empty", path.display()))
+        }
+        voice => Ok(voice),
+    }
+}
+
+fn expand_tilde(path: PathBuf) -> PathBuf {
+    let Ok(rest) = path.strip_prefix("~") else {
+        return path;
+    };
+    match env::var_os("HOME").filter(|home| !home.is_empty()) {
+        Some(home) => PathBuf::from(home).join(rest),
+        None => path,
+    }
+}
+
+fn config_path() -> PathBuf {
+    config_home()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("speak")
+        .join("config.toml")
+}
+
+fn config_home() -> Option<PathBuf> {
+    if let Some(path) = env::var_os("XDG_CONFIG_HOME")
+        && !path.is_empty()
+    {
+        return Some(PathBuf::from(path));
+    }
+    env::var_os("HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .map(|home| home.join(".config"))
+}
+
 fn default_voice() -> PathBuf {
     data_home().join("speak").join("voices").join(DEFAULT_VOICE)
 }
@@ -233,5 +297,28 @@ mod tests {
     #[test]
     fn defaults_to_the_jenny_voice() {
         assert!(default_voice().ends_with("speak/voices/en_GB-jenny_dioco-medium.onnx"));
+    }
+
+    #[test]
+    fn reads_the_voice_from_the_shared_config() {
+        let config: Config = toml::from_str("voice = \"/voices/en_GB-alba-medium.onnx\"").unwrap();
+        assert_eq!(
+            config.voice,
+            Some(PathBuf::from("/voices/en_GB-alba-medium.onnx"))
+        );
+    }
+
+    #[test]
+    fn locates_the_shared_config_path() {
+        assert!(config_path().ends_with("speak/config.toml"));
+    }
+
+    #[test]
+    fn expands_a_home_prefix() {
+        assert!(
+            !expand_tilde(PathBuf::from("~/voices/voice.onnx"))
+                .to_string_lossy()
+                .starts_with('~')
+        );
     }
 }
