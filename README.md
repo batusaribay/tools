@@ -1,0 +1,47 @@
+# tools
+
+Shared Rust crates for terminal readers.
+
+## Crates
+
+- `output`: output modes for rendered text. Plain stdout, `$PAGER` (less by
+  default), and slow printing at 1200 characters per minute.
+- `speak`: local text-to-speech through Piper, with raw audio streamed to the
+  system player.
+
+## Usage
+
+The crates are not published. Depend on them through Git:
+
+```toml
+output = { git = "https://github.com/batusaribay/tools" }
+speak = { git = "https://github.com/batusaribay/tools" }
+```
+
+```rust
+output::write(&text, output::Mode::Pager)?;
+speak::say(&text, None)?;
+```
+
+Cargo finds each package by name inside the workspace.
+
+## Speech setup
+
+`speak` needs Piper 1.9 or newer, an English voice, and a player (`pw-play` or
+`aplay`). It runs in the foreground, so Ctrl-C stops the voice.
+
+Download the default voice to the shared data directory:
+
+```bash
+mkdir -p ~/.local/share/speak/voices
+cd ~/.local/share/speak/voices
+curl -LO https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/jenny_dioco/medium/en_GB-jenny_dioco-medium.onnx
+curl -LO https://huggingface.co/rhasspy/piper-voices/resolve/main/en/en_GB/jenny_dioco/medium/en_GB-jenny_dioco-medium.onnx.json
+```
+
+Pass another model path to `say` to use a different voice. Missing Piper, a
+missing voice, and a missing player each return an error with the missing piece.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

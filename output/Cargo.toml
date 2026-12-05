@@ -1,0 +1,13 @@
+[package]
+name = "output"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Output modes for terminal readers"
+license = "MIT"
+repository = "https://github.com/batusaribay/tools"
+
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
