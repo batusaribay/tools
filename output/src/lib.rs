@@ -1,9 +1,11 @@
 //! Output modes for rendered text.
 //!
-//! Default output is plain stdout. `--pager` sends the text through `$PAGER`,
-//! or less when it is unset, and `--slow` prints at 1200 chars/min.
+//! Paged output is the default when stdout is a terminal: the text goes through
+//! `$PAGER`, or less when it is unset. Piped output stays plain, `NO_PAGER`
+//! turns paging off, and `--slow` prints at 1200 chars/min instead.
 
 use std::env;
+use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -21,15 +23,18 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub fn resolve(pager: bool, slow: bool) -> Result<Self, &'static str> {
-        if pager && slow {
-            return Err("--pager and --slow are mutually exclusive");
-        }
-        Ok(match (pager, slow) {
-            (true, _) => Self::Pager,
-            (_, true) => Self::Slow,
+    /// Paging is implicit on a terminal with a usable pager. `--slow` wins
+    /// because it writes the text itself, and `--no-pager` keeps stdout plain.
+    pub fn resolve(no_pager: bool, slow: bool) -> Self {
+        Self::decide(slow, !no_pager && paging_allowed())
+    }
+
+    fn decide(slow: bool, page: bool) -> Self {
+        match (slow, page) {
+            (true, _) => Self::Slow,
+            (_, true) => Self::Pager,
             _ => Self::Stdout,
-        })
+        }
     }
 
     /// Colors are lost when text is slowed character by character.
@@ -38,12 +43,27 @@ impl Mode {
     }
 }
 
-/// Paging a pipe is pointless and hides the flag being ignored, so refuse.
-pub fn require_terminal(mode: Mode) -> Result<(), &'static str> {
-    if mode == Mode::Pager && !io::stdout().is_terminal() {
-        return Err("--pager needs a terminal; drop it when piping output");
-    }
-    Ok(())
+/// Only an interactive terminal can scroll, and a caller that pipes the output
+/// wants bytes rather than a full-screen program.
+fn paging_allowed() -> bool {
+    allowed(io::stdout().is_terminal(), pager_disabled())
+}
+
+fn allowed(is_terminal: bool, disabled: bool) -> bool {
+    is_terminal && !disabled
+}
+
+fn pager_disabled() -> bool {
+    disabled_from(
+        env::var_os("NO_PAGER").as_deref(),
+        env::var_os("TERM").as_deref(),
+    )
+}
+
+fn disabled_from(no_pager: Option<&OsStr>, term: Option<&OsStr>) -> bool {
+    let no_pager = no_pager.is_some_and(|value| !value.is_empty() && value != "0");
+    let dumb = term.is_some_and(|term| term == "dumb");
+    no_pager || dumb
 }
 
 pub fn write(text: &str, mode: Mode) -> io::Result<()> {
@@ -64,18 +84,18 @@ fn write_pager(text: &str) -> io::Result<()> {
     let (program, arguments) = pager_command();
     let mut command = Command::new(&program);
     command.args(&arguments);
-    // `-R` is a less option; other pagers reject it. `$LESS` still applies,
-    // and the user's own flags are left alone.
+    // `-R` keeps colors and `-F` skips the pager when the text fits one screen,
+    // so short output does not flash a full-screen program. Both are less
+    // options; `$LESS` still applies and the user's own flags win.
     if is_less(&program) {
         command.args(less_flags(&arguments));
     }
 
-    let mut child = command.stdin(Stdio::piped()).spawn().map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot start pager `{program}`: {error}"),
-        )
-    })?;
+    let mut child = match command.stdin(Stdio::piped()).spawn() {
+        Ok(child) => child,
+        // Paging is the default, so a missing pager must not break the command.
+        Err(_) => return write_stdout(text),
+    };
 
     if let Some(mut stdin) = child.stdin.take() {
         match stdin.write_all(text.as_bytes()) {
@@ -152,14 +172,42 @@ fn is_less(program: &str) -> bool {
     name.eq_ignore_ascii_case("less")
 }
 
-/// Only colour, never `-F`: paging is a choice the caller made, so short
-/// output still opens the pager instead of quitting silently.
 fn less_flags(arguments: &[String]) -> Vec<&'static str> {
-    if arguments.iter().any(|argument| argument == "-R") {
-        Vec::new()
-    } else {
-        vec!["-R"]
+    ["-F", "-R"]
+        .into_iter()
+        .filter(|flag| !has_flag(arguments, flag))
+        .collect()
+}
+
+fn has_flag(arguments: &[String], flag: &str) -> bool {
+    let short = flag.as_bytes()[1] as char;
+    let long = match short {
+        'F' => "--quit-if-one-screen",
+        'R' => "--RAW-CONTROL-CHARS",
+        _ => "",
+    };
+    arguments.iter().any(|argument| {
+        argument == flag || argument == long || short_flags(argument).contains(short)
+    })
+}
+
+/// The leading cluster of boolean short options, stopping at the first option
+/// that takes a value, so `-pERROR` is a search pattern and not a bundle of F
+/// and R. A leading `+` turns an option off but still counts as the user's
+/// choice, so `-+F` is not overwritten with `-F`.
+fn short_flags(argument: &str) -> &str {
+    const VALUE_OPTIONS: &str = "bhjkoOpPtTxyz#";
+    let Some(rest) = argument.strip_prefix('-') else {
+        return "";
+    };
+    if rest.starts_with('-') {
+        return "";
     }
+    let rest = rest.strip_prefix('+').unwrap_or(rest);
+    let end = rest
+        .find(|character| VALUE_OPTIONS.contains(character))
+        .unwrap_or(rest.len());
+    &rest[..end]
 }
 
 fn write_slow(text: &str) -> io::Result<()> {
@@ -183,15 +231,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn flags_map_to_modes() {
-        assert_eq!(Mode::resolve(false, false), Ok(Mode::Stdout));
-        assert_eq!(Mode::resolve(true, false), Ok(Mode::Pager));
-        assert_eq!(Mode::resolve(false, true), Ok(Mode::Slow));
+    fn pages_a_terminal_unless_disabled() {
+        assert_eq!(Mode::decide(false, true), Mode::Pager);
+        assert_eq!(Mode::decide(false, false), Mode::Stdout);
     }
 
     #[test]
-    fn flags_are_mutually_exclusive() {
-        assert!(Mode::resolve(true, true).is_err());
+    fn slow_wins_over_paging() {
+        assert_eq!(Mode::decide(true, true), Mode::Slow);
+        assert_eq!(Mode::decide(true, false), Mode::Slow);
+    }
+
+    #[test]
+    fn no_pager_keeps_stdout_plain() {
+        assert_eq!(Mode::resolve(true, false), Mode::Stdout);
     }
 
     #[test]
@@ -229,9 +282,55 @@ mod tests {
 
     #[test]
     fn adds_the_less_flags_without_duplicating_them() {
-        assert_eq!(less_flags(&[]), vec!["-R"]);
-        assert_eq!(less_flags(&["-X".to_string()]), vec!["-R"]);
-        assert!(less_flags(&["-R".to_string()]).is_empty());
-        assert!(less_flags(&["-X".to_string(), "-R".to_string()]).is_empty());
+        assert_eq!(less_flags(&[]), vec!["-F", "-R"]);
+        assert_eq!(less_flags(&["-X".to_string()]), vec!["-F", "-R"]);
+        assert_eq!(less_flags(&["-R".to_string()]), vec!["-F"]);
+        assert_eq!(less_flags(&["-F".to_string()]), vec!["-R"]);
+        assert!(less_flags(&["-FR".to_string()]).is_empty());
+        assert!(less_flags(&["-RFX".to_string()]).is_empty());
+    }
+
+    #[test]
+    fn spots_short_and_long_less_flags() {
+        let arguments =
+            |list: &[&str]| list.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+        assert!(has_flag(&arguments(&["-R"]), "-R"));
+        assert!(has_flag(&arguments(&["-FR"]), "-F"));
+        assert!(has_flag(&arguments(&["--quit-if-one-screen"]), "-F"));
+        assert!(has_flag(&arguments(&["--RAW-CONTROL-CHARS"]), "-R"));
+        assert!(!has_flag(&arguments(&["-X"]), "-R"));
+        assert!(!has_flag(&arguments(&["--paging=always"]), "-F"));
+        assert!(!has_flag(&arguments(&["-"]), "-F"));
+    }
+
+    #[test]
+    fn ignores_option_values_when_bundling_flags() {
+        let arguments =
+            |list: &[&str]| list.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+        // -p takes a value, so ERROR is a pattern rather than F and R flags.
+        assert!(!has_flag(&arguments(&["-pERROR"]), "-R"));
+        assert!(!has_flag(&arguments(&["-Pfoo"]), "-F"));
+        assert!(!has_flag(&arguments(&["-x4"]), "-R"));
+        // A leading + disables an option, which must not be overwritten.
+        assert!(has_flag(&arguments(&["-+F"]), "-F"));
+        assert!(has_flag(&arguments(&["-+R"]), "-R"));
+    }
+
+    #[test]
+    fn pages_only_a_terminal_without_an_opt_out() {
+        assert!(allowed(true, false));
+        assert!(!allowed(false, false));
+        assert!(!allowed(true, true));
+    }
+
+    #[test]
+    fn reads_the_opt_out_environment() {
+        let none: Option<&OsStr> = None;
+        assert!(!disabled_from(none, none));
+        assert!(!disabled_from(Some(OsStr::new("")), none));
+        assert!(!disabled_from(Some(OsStr::new("0")), none));
+        assert!(disabled_from(Some(OsStr::new("1")), none));
+        assert!(!disabled_from(none, Some(OsStr::new("xterm-256color"))));
+        assert!(disabled_from(none, Some(OsStr::new("dumb"))));
     }
 }

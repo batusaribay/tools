@@ -232,22 +232,39 @@ fn data_home() -> PathBuf {
 #[cfg(unix)]
 mod interrupt {
     use std::process;
+    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicI32, Ordering};
 
     use nix::sys::signal::{Signal, kill};
     use nix::unistd::Pid;
 
     static GROUP: AtomicI32 = AtomicI32::new(0);
+    static INSTALLED: OnceLock<()> = OnceLock::new();
 
     pub fn install() -> Result<(), String> {
-        ctrlc::set_handler(|| {
+        // Exactly one handler per process: a host CLI may speak more than once.
+        if INSTALLED.get().is_some() {
+            return Ok(());
+        }
+        let handler = || {
             let group = GROUP.load(Ordering::SeqCst);
             if group > 0 {
                 let _ = kill(Pid::from_raw(-group), Signal::SIGTERM);
             }
             process::exit(130);
-        })
-        .map_err(|error| format!("cannot handle Ctrl-C: {error}"))
+        };
+        match ctrlc::set_handler(handler) {
+            Ok(()) => {
+                let _ = INSTALLED.set(());
+                Ok(())
+            }
+            // Someone else already owns Ctrl-C; speaking must still work.
+            Err(ctrlc::Error::MultipleHandlers) => {
+                let _ = INSTALLED.set(());
+                Ok(())
+            }
+            Err(error) => Err(format!("cannot handle Ctrl-C: {error}")),
+        }
     }
 
     pub fn track(group: u32) {
@@ -258,6 +275,13 @@ mod interrupt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn installs_the_interrupt_handler_only_once() {
+        interrupt::install().unwrap();
+        interrupt::install().unwrap();
+    }
 
     #[test]
     fn speaks_english_with_piper() {
