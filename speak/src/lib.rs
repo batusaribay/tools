@@ -187,10 +187,17 @@ fn expand_tilde(path: PathBuf) -> PathBuf {
     let Ok(rest) = path.strip_prefix("~") else {
         return path;
     };
-    match env::var_os("HOME").filter(|home| !home.is_empty()) {
-        Some(home) => PathBuf::from(home).join(rest),
+    match home_dir() {
+        Some(home) => home.join(rest),
         None => path,
     }
+}
+
+fn home_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
 }
 
 fn config_path() -> PathBuf {
@@ -206,10 +213,7 @@ fn config_home() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(path));
     }
-    env::var_os("HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .map(|home| home.join(".config"))
+    home_dir().map(|home| home.join(".config"))
 }
 
 fn default_voice() -> PathBuf {
@@ -222,9 +226,7 @@ fn data_home() -> PathBuf {
     {
         return PathBuf::from(path);
     }
-    env::var_os("HOME")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
+    home_dir()
         .map(|home| home.join(".local/share"))
         .unwrap_or_else(|| PathBuf::from(".local/share"))
 }
