@@ -5,7 +5,8 @@ Shared Rust crates for CLIs
 ## Crates
 
 - `output`: output modes for rendered text. Plain stdout, `$PAGER` (less by
-  default), and slow printing at 1200 characters per minute.
+  default), and slow printing at 1200 characters per minute. Paging always
+  opens the pager, even when the text fits one screen.
 - `speak`: local text-to-speech through Piper, with raw audio streamed to the
   system player.
 

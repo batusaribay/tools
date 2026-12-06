@@ -64,8 +64,8 @@ fn write_pager(text: &str) -> io::Result<()> {
     let (program, arguments) = pager_command();
     let mut command = Command::new(&program);
     command.args(&arguments);
-    // `-R` and `-F` are less options; other pagers reject them. `$LESS` still
-    // applies, and the user's own flags are left alone.
+    // `-R` is a less option; other pagers reject it. `$LESS` still applies,
+    // and the user's own flags are left alone.
     if is_less(&program) {
         command.args(less_flags(&arguments));
     }
@@ -152,16 +152,14 @@ fn is_less(program: &str) -> bool {
     name.eq_ignore_ascii_case("less")
 }
 
+/// Only colour, never `-F`: paging is a choice the caller made, so short
+/// output still opens the pager instead of quitting silently.
 fn less_flags(arguments: &[String]) -> Vec<&'static str> {
-    let mut flags = Vec::new();
-    if !arguments.iter().any(|argument| argument == "-R") {
-        flags.push("-R");
+    if arguments.iter().any(|argument| argument == "-R") {
+        Vec::new()
+    } else {
+        vec!["-R"]
     }
-    // Quit immediately when the whole output fits one screen.
-    if !arguments.iter().any(|argument| argument == "-F") {
-        flags.push("-F");
-    }
-    flags
 }
 
 fn write_slow(text: &str) -> io::Result<()> {
@@ -231,10 +229,9 @@ mod tests {
 
     #[test]
     fn adds_the_less_flags_without_duplicating_them() {
-        assert_eq!(less_flags(&[]), vec!["-R", "-F"]);
-        assert_eq!(less_flags(&["-X".to_string()]), vec!["-R", "-F"]);
-        assert_eq!(less_flags(&["-F".to_string()]), vec!["-R"]);
-        assert_eq!(less_flags(&["-R".to_string()]), vec!["-F"]);
-        assert!(less_flags(&["-R".to_string(), "-F".to_string()]).is_empty());
+        assert_eq!(less_flags(&[]), vec!["-R"]);
+        assert_eq!(less_flags(&["-X".to_string()]), vec!["-R"]);
+        assert!(less_flags(&["-R".to_string()]).is_empty());
+        assert!(less_flags(&["-X".to_string(), "-R".to_string()]).is_empty());
     }
 }
