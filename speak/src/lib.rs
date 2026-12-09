@@ -38,7 +38,7 @@ pub fn say(text: &str) -> Result<(), String> {
     let voice = voice()?;
     if !voice.is_file() {
         return Err(format!(
-            "voice not found at {}; download {DEFAULT_VOICE} and its .json file there",
+            "voice not found at {}; download the Piper voice and its .json file there",
             voice.display()
         ));
     }
@@ -54,7 +54,7 @@ pub fn say(text: &str) -> Result<(), String> {
         _ => format!("cannot start {PIPER}: {error}"),
     })?;
     #[cfg(unix)]
-    interrupt::track(piper.id());
+    let _tracked = interrupt::track(piper.id());
 
     let stdout = piper
         .stdout
@@ -269,8 +269,32 @@ mod interrupt {
         }
     }
 
-    pub fn track(group: u32) {
+    pub fn track(group: u32) -> Tracked {
         GROUP.store(i32::try_from(group).unwrap_or(0), Ordering::SeqCst);
+        Tracked
+    }
+
+    /// Clears the group when playback ends, so a later Ctrl-C cannot signal a
+    /// process group that has since been reused.
+    pub struct Tracked;
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            GROUP.store(0, Ordering::SeqCst);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn clears_the_tracked_group_on_drop() {
+            let tracked = track(1234);
+            assert_eq!(GROUP.load(Ordering::SeqCst), 1234);
+            drop(tracked);
+            assert_eq!(GROUP.load(Ordering::SeqCst), 0);
+        }
     }
 }
 
