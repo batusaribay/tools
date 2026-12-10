@@ -1,6 +1,6 @@
 # tools
 
-Shared Rust crates for CLIs
+Shared Rust crates and Python packages
 
 ## Crates
 
@@ -12,6 +12,22 @@ Shared Rust crates for CLIs
   system player.
 - `theme`: semantic ANSI roles (heading, accent, muted, success, error) painted
   only when stdout is a terminal. No environment variables.
+
+## Preview
+
+`preview/` is a Python package that renders terminal output to a PNG preview in
+the same 1200x500 style as the images in my other projects.
+
+```bash
+pip install "git+https://github.com/batusaribay/tools#subdirectory=preview"
+preview run -o preview.png -- dictionary serendipity
+preview tui -o preview.png --size 100x22 --keys C-End -- text-editor notes.md
+```
+
+It takes the six palettes GNOME Terminal ships (`gnome`, `tango`, `linux`,
+`xterm`, `rxvt`, `solarized`) and keeps the background and text color fixed
+unless `--bg` and `--fg` are given. See [`preview/README.md`](preview/README.md)
+for the defaults and options.
 
 ## Usage
 
